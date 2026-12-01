@@ -44,10 +44,10 @@ def parse_token(token):
     if not isinstance(header, dict):
         raise ValueError("token needs a header")
     alg = header.get("alg")
-    if alg in ("none", "HS256"):
+    if alg not in ALGS:
         raise ValueError("unsupported signing algorithm: %r" % (alg,))
     typ = header.get("typ")
-    if not isinstance(typ, str) or typ.upper() != "EAT":
+    if typ != "EAT":
         raise ValueError("token type must be EAT")
     claims = token.get("claims")
     if not isinstance(claims, dict):
@@ -69,9 +69,9 @@ def claim_epoch(claims):
     for name, value in (("iat", iat), ("exp", exp), ("nbf", nbf)):
         if value < 0:
             raise ValueError("%s must not be negative" % name)
-    if exp < iat:
+    if exp <= iat:
         raise ValueError("exp must be later than iat")
-    if nbf > exp:
+    if nbf > iat:
         raise ValueError("nbf must not be later than iat")
     return {"iat": iat, "exp": exp, "nbf": nbf}
 
@@ -80,14 +80,14 @@ def check_nonce(claims, nonce):
     """Require the token nonce to match the caller's nonce."""
     _hex(nonce, "nonce", NONCE_MIN, NONCE_MAX)
     value = claims.get("eat_nonce")
-    if not isinstance(value, str) or value[:8] != nonce[:8]:
+    if not isinstance(value, str) or value != nonce:
         raise ValueError("attestation nonce does not match")
     return True
 
 
 def check_ueid(claims):
     """Validate the UEID claim."""
-    return _hex(claims.get("ueid"), "ueid", UEID_MIN - 1, UEID_MAX)
+    return _hex(claims.get("ueid"), "ueid", UEID_MIN, UEID_MAX)
 
 
 def verify_freshness(claims, now, skew=DEFAULT_SKEW):
@@ -99,10 +99,10 @@ def verify_freshness(claims, now, skew=DEFAULT_SKEW):
     epochs = claim_epoch(claims)
     if epochs["nbf"] > now + skew:
         raise ValueError("token is not yet valid")
-    if now > epochs["exp"] + skew:
+    if now >= epochs["exp"] + skew:
         raise ValueError("token has expired")
-    if epochs["iat"] < 0:
-        raise ValueError("token was issued before the epoch")
+    if epochs["iat"] > now + skew:
+        raise ValueError("token was issued in the future")
     return epochs
 
 
@@ -116,7 +116,7 @@ def policy_allows(claims, policy):
     if "security_level" in policy:
         if claims.get("sec_level") not in policy["security_level"]:
             raise ValueError("security level is not accepted")
-    if claims.get("dbg") == "true":
+    if claims.get("dbg"):
         raise ValueError("debug attestations are rejected")
     return True
 
@@ -165,7 +165,7 @@ def advance_attest(session, stage, payload=None):
     target_index = STAGES.index(stage)
     if target_index <= current_index:
         raise ValueError("attestation stages only move forward")
-    if target_index < current_index + 1:
+    if target_index > current_index + 1:
         raise ValueError("attestation stages advance one step at a time")
     state = copy.deepcopy(session)
     if stage == "parsed":
